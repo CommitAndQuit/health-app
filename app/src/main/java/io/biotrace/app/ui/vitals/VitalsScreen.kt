@@ -258,7 +258,7 @@ fun VitalsScreen(
                     }
                 }
 
-                // 3. Copilot Summary Card (Cyan-to-Purple gradient border, brain icon, TODAY badge, bullets, Ask Copilot)
+                // 3. Copilot Summary Card (Cyan-to-Purple gradient border, brain icon, TODAY badge, bullets, AI button)
                 item {
                     CopilotSummaryCard(
                         copilotSummary = uiState.copilotSummary,
@@ -366,14 +366,14 @@ fun CopilotSummaryCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "BioTrace Copilot",
+                            contentDescription = "BioTrace AI",
                             tint = CopilotGlowStart,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "BioTrace Copilot",
+                        text = "BioTrace AI",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
@@ -478,7 +478,7 @@ fun CopilotSummaryCard(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Ask Copilot Button
+            // BioTrace AI Button
             Button(
                 onClick = onNavigateToCopilot,
                 colors = ButtonDefaults.buttonColors(
@@ -496,24 +496,12 @@ fun CopilotSummaryCard(
                         shape = BioTraceTokens.PillShape
                     )
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = TextWhite,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Ask Copilot",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextWhite
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "BioTrace AI",
+                    tint = TextWhite,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
