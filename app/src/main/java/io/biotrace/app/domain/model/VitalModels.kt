@@ -155,7 +155,7 @@ data class ContinuousHeartRateHeroData(
 }
 
 data class ProfileTriptychSummary(
-    val userName: String = "BioTrace User",
+    val userName: String = "VitalSync User",
     val deviceLabel: String = "Health Connect",
     val cardioStatus: String = "CARDIO • NO DATA",
     val restingHr: String = "-- bpm",

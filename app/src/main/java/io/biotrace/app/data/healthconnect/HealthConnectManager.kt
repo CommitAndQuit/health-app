@@ -32,6 +32,11 @@ class HealthConnectManager @Inject constructor(
         }
     }
 
+    val bodyWritePermissions: Set<String> = setOf(
+        HealthPermission.getWritePermission(WeightRecord::class),
+        HealthPermission.getWritePermission(HeightRecord::class)
+    )
+
     val requiredPermissions: Set<String> = setOf(
         HealthPermission.getReadPermission(HeartRateRecord::class),
         HealthPermission.getReadPermission(RestingHeartRateRecord::class),
@@ -47,7 +52,7 @@ class HealthConnectManager @Inject constructor(
         HealthPermission.getReadPermission(BodyFatRecord::class),
         HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY,
         HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
-    )
+    ) + bodyWritePermissions
 
     fun checkAvailability(): HealthConnectAvailability {
         return when (HealthConnectClient.getSdkStatus(context)) {
@@ -68,6 +73,12 @@ class HealthConnectManager @Inject constructor(
             HealthPermission.getReadPermission(OxygenSaturationRecord::class)
         )
         return granted.containsAll(corePermissions)
+    }
+
+    suspend fun hasBodyWritePermissions(): Boolean {
+        val client = healthConnectClient ?: return false
+        val granted = client.permissionController.getGrantedPermissions()
+        return granted.containsAll(bodyWritePermissions)
     }
 
     suspend fun getGrantedPermissions(): Set<String> {

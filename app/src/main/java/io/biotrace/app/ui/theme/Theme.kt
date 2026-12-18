@@ -2,13 +2,13 @@ package io.biotrace.app.ui.theme
 
 import android.app.Activity
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
-private val BioTraceDarkColorScheme = darkColorScheme(
+private val VitalSyncLightColorScheme = lightColorScheme(
     primary = Primary,
     onPrimary = OnPrimary,
     primaryContainer = PrimaryContainer,
@@ -25,7 +25,7 @@ private val BioTraceDarkColorScheme = darkColorScheme(
     onBackground = TextPrimary,
     surface = CardSurface,
     onSurface = TextPrimary,
-    surfaceVariant = CardSurface,
+    surfaceVariant = InnerWellSurface,
     onSurfaceVariant = TextSecondary,
     outline = CardBorder,
     error = Error,
@@ -35,11 +35,9 @@ private val BioTraceDarkColorScheme = darkColorScheme(
 )
 
 @Composable
-fun BioTraceTheme(
-    darkTheme: Boolean = true,
+fun VitalSyncTheme(
     content: @Composable () -> Unit
 ) {
-    val colorScheme = BioTraceDarkColorScheme
     val view = LocalView.current
 
     if (!view.isInEditMode) {
@@ -47,16 +45,22 @@ fun BioTraceTheme(
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = false
-                    isAppearanceLightNavigationBars = false
+                    isAppearanceLightStatusBars = true
+                    isAppearanceLightNavigationBars = true
                 }
             }
         }
     }
 
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = VitalSyncLightColorScheme,
         typography = Typography,
         content = content
     )
 }
+
+@Composable
+fun BioTraceTheme(
+    darkTheme: Boolean = false,
+    content: @Composable () -> Unit
+) = VitalSyncTheme(content = content)

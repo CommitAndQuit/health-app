@@ -25,4 +25,8 @@ interface VitalsRepository {
     suspend fun getContinuousHeartRateHeroData(): ContinuousHeartRateHeroData
     suspend fun getProfileTriptychSummary(): ProfileTriptychSummary
     suspend fun getMetricDetailData(metricType: VitalMetricType, range: MetricTimeRange): VitalDetailUiState
+
+    suspend fun getLatestBodyMetrics(): Pair<Double?, Double?> = null to null
+    suspend fun saveBodyMetrics(weightKg: Double?, heightCm: Double?): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Not implemented"))
 }

@@ -8,13 +8,17 @@ import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.health.connect.client.units.Length
+import androidx.health.connect.client.units.Mass
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.biotrace.app.data.healthconnect.HealthConnectManager
 import io.biotrace.app.data.healthconnect.HealthConnectSyncService
@@ -62,6 +66,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.inject.Inject
@@ -137,6 +142,105 @@ class VitalsRepositoryImpl @Inject constructor(
 
     override suspend fun clearAll() {
         vitalsDao.deleteAll()
+    }
+
+    override suspend fun getLatestBodyMetrics(): Pair<Double?, Double?> = withContext(Dispatchers.IO) {
+        val (weightKg, heightMeters) = readLatestBodyMetricsFromHc()
+        val heightCm = heightMeters?.let { (it * 1000.0).roundToInt() / 10.0 }
+        weightKg to heightCm
+    }
+
+    override suspend fun saveBodyMetrics(weightKg: Double?, heightCm: Double?): Result<Unit> = withContext(Dispatchers.IO) {
+        val c = client ?: return@withContext Result.failure(IllegalStateException("Health Connect unavailable"))
+        if (weightKg == null && heightCm == null) {
+            return@withContext Result.failure(IllegalArgumentException("Enter weight or height"))
+        }
+
+        runCatching {
+            val now = Instant.now()
+            val offset = ZonedDateTime.now(ZoneId.systemDefault()).offset
+            val records = mutableListOf<Record>()
+
+            if (weightKg != null) {
+                records.add(
+                    WeightRecord(
+                        time = now,
+                        zoneOffset = offset,
+                        weight = Mass.kilograms(weightKg),
+                        metadata = Metadata.manualEntry()
+                    )
+                )
+            }
+            if (heightCm != null) {
+                records.add(
+                    HeightRecord(
+                        time = now,
+                        zoneOffset = offset,
+                        height = Length.meters(heightCm / 100.0),
+                        metadata = Metadata.manualEntry()
+                    )
+                )
+            }
+
+            c.insertRecords(records)
+
+            if (weightKg != null) {
+                vitalsDao.insertAll(
+                    listOf(
+                        VitalsRecordEntity(
+                            id = "weight_manual_${now.toEpochMilli()}",
+                            metricType = "WEIGHT",
+                            value = weightKg,
+                            unit = "kg",
+                            timestamp = now,
+                            source = "HEALTH_CONNECT",
+                            createdAt = now
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun readLatestBodyMetricsFromHc(): Pair<Double?, Double?> {
+        var weightKg: Double? = null
+        var heightMeters: Double? = null
+        val before = Instant.now().plusSeconds(5)
+
+        try {
+            val c = client
+            if (c != null) {
+                val weightRecords = c.readRecords(
+                    ReadRecordsRequest(
+                        recordType = WeightRecord::class,
+                        timeRangeFilter = TimeRangeFilter.before(before),
+                        ascendingOrder = false,
+                        pageSize = 1
+                    )
+                ).records
+                if (weightRecords.isNotEmpty()) {
+                    weightKg = weightRecords.first().weight.inKilograms
+                }
+
+                val heightRecords = c.readRecords(
+                    ReadRecordsRequest(
+                        recordType = HeightRecord::class,
+                        timeRangeFilter = TimeRangeFilter.before(before),
+                        ascendingOrder = false,
+                        pageSize = 1
+                    )
+                ).records
+                if (heightRecords.isNotEmpty()) {
+                    heightMeters = heightRecords.first().height.inMeters
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (weightKg == null) {
+            weightKg = vitalsDao.getLatestRecord("WEIGHT")?.value
+        }
+
+        return weightKg to heightMeters
     }
 
     // =========================================================================
@@ -676,40 +780,8 @@ class VitalsRepositoryImpl @Inject constructor(
     }
 
     private suspend fun fetchBodyMetricsCard(): VitalSummaryCardModel {
-        var weightKg: Double? = null
-        var heightMeters: Double? = null
-
-        try {
-            val c = client
-            if (c != null) {
-                val weightRecords = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = WeightRecord::class,
-                        timeRangeFilter = TimeRangeFilter.before(Instant.now()),
-                        ascendingOrder = false,
-                        pageSize = 1
-                    )
-                ).records
-                if (weightRecords.isNotEmpty()) {
-                    weightKg = weightRecords.first().weight.inKilograms
-                }
-
-                val heightRecords = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = HeightRecord::class,
-                        timeRangeFilter = TimeRangeFilter.before(Instant.now()),
-                        ascendingOrder = false,
-                        pageSize = 1
-                    )
-                ).records
-                if (heightRecords.isNotEmpty()) {
-                    heightMeters = heightRecords.first().height.inMeters
-                }
-            }
-        } catch (_: Exception) {}
-
-        val w = weightKg
-        val h = heightMeters
+        val (w, h) = readLatestBodyMetricsFromHc()
+        val heightCmStr = if (h != null) "${(h * 100).roundToInt()} cm" else null
 
         if (w == null) {
             return VitalSummaryCardModel(
@@ -717,34 +789,37 @@ class VitalsRepositoryImpl @Inject constructor(
                 primaryValue = "--",
                 primaryUnit = "kg",
                 secondaryText = "Body Mass & Height",
-                badgeText = "NO DATA",
+                badgeText = heightCmStr ?: "NO DATA",
                 badgeColor = TextSecondary,
                 badgeBgColor = InnerWellSurface,
                 template = BentoCardTemplate.TEMPLATE_B,
                 recessedWellLeftLabel = "Height",
-                recessedWellLeftValue = if (h != null) "${(h * 100).roundToInt()} cm" else "--",
+                recessedWellLeftValue = heightCmStr ?: "--",
                 recessedWellRightLabel = "Status",
                 recessedWellRightValue = "--",
                 recessedWellRightColor = TextSecondary
             )
         }
 
-        val heightUsed = h ?: 1.70
-        val bmi = VitalsCalculations.calculateBmi(w, heightUsed)
-        val bmiCategory = VitalsCalculations.classifyBmi(bmi)
-        val heightCmStr = if (h != null) "${(h * 100).roundToInt()} cm" else "--"
+        val bmi = h?.let { VitalsCalculations.calculateBmi(w, it) }
+        val bmiCategory = bmi?.let { VitalsCalculations.classifyBmi(it) } ?: "--"
+        val subtitleBadge = when {
+            heightCmStr != null && bmi != null -> "$heightCmStr • BMI $bmi"
+            heightCmStr != null -> heightCmStr
+            else -> "BMI --"
+        }
 
         return VitalSummaryCardModel(
             metricType = VitalMetricType.BODY_METRICS,
             primaryValue = String.format(Locale.US, "%.1f", w),
             primaryUnit = "kg",
             secondaryText = "Body Mass & Height",
-            badgeText = "BMI $bmi",
+            badgeText = subtitleBadge,
             badgeColor = CobaltBluePrimary,
             badgeBgColor = CobaltBlueSoftTint,
             template = BentoCardTemplate.TEMPLATE_B,
             recessedWellLeftLabel = "Height",
-            recessedWellLeftValue = heightCmStr,
+            recessedWellLeftValue = heightCmStr ?: "--",
             recessedWellRightLabel = "Status",
             recessedWellRightValue = bmiCategory,
             recessedWellRightColor = EmeraldPrimary
@@ -1431,6 +1506,7 @@ class VitalsRepositoryImpl @Inject constructor(
     private suspend fun getBodyMetricsDetailData(range: MetricTimeRange): VitalDetailUiState {
         val zoneId = ZoneId.systemDefault()
         val now = Instant.now()
+        val endTime = now.plusSeconds(5)
         val days = range.days.toLong()
         val startTime = now.minus(Duration.ofDays(days))
 
@@ -1444,7 +1520,7 @@ class VitalsRepositoryImpl @Inject constructor(
                 val heightRecords = c.readRecords(
                     ReadRecordsRequest(
                         recordType = HeightRecord::class,
-                        timeRangeFilter = TimeRangeFilter.before(now),
+                        timeRangeFilter = TimeRangeFilter.before(endTime),
                         ascendingOrder = false,
                         pageSize = 1
                     )
@@ -1461,7 +1537,7 @@ class VitalsRepositoryImpl @Inject constructor(
                 val weightRecords = c.readRecords(
                     ReadRecordsRequest(
                         recordType = WeightRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
+                        timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
                         ascendingOrder = true
                     )
                 ).records

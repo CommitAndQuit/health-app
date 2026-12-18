@@ -1,5 +1,6 @@
 package io.biotrace.app.ui.vitals
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,9 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -41,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,12 +64,15 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.health.connect.client.PermissionController
 import androidx.hilt.navigation.compose.hiltViewModel
+import io.biotrace.app.data.healthconnect.HealthConnectManager
 import io.biotrace.app.domain.model.ChartPoint
 import io.biotrace.app.domain.model.MetricTimeRange
 import io.biotrace.app.domain.model.RangeBarItem
@@ -79,6 +87,7 @@ import io.biotrace.app.ui.theme.BioOrange
 import io.biotrace.app.ui.theme.BioOrangePrimary
 import io.biotrace.app.ui.theme.BioTraceTokens
 import io.biotrace.app.ui.theme.CardBorder
+import io.biotrace.app.ui.theme.CardSurface
 import io.biotrace.app.ui.theme.ClinicalEmerald
 import io.biotrace.app.ui.theme.CoralAlertPrimary
 import io.biotrace.app.ui.theme.InnerWellSurface
@@ -89,6 +98,9 @@ import io.biotrace.app.ui.theme.SolarAmberPrimary
 import io.biotrace.app.ui.theme.TextDark
 import io.biotrace.app.ui.theme.TextMuted
 import io.biotrace.app.ui.theme.TextSecondary
+import io.biotrace.app.ui.theme.TextWhite
+import io.biotrace.app.ui.theme.VitalTealPrimary
+import io.biotrace.app.ui.theme.appBackgroundGradient
 import java.time.Instant
 import kotlin.math.roundToInt
 
@@ -99,7 +111,32 @@ fun VitalDetailScreen(
     viewModel: VitalDetailViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val editBodyState by viewModel.editBodyState.collectAsState()
+    val context = LocalContext.current
     var showInfoDialog by remember { mutableStateOf(false) }
+
+    val bodyWritePermissionLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract()
+    ) {
+        viewModel.onBodyWritePermissionResult()
+    }
+
+    LaunchedEffect(editBodyState.requestWritePermission) {
+        if (editBodyState.requestWritePermission) {
+            bodyWritePermissionLauncher.launch(HealthConnectManager(context).bodyWritePermissions)
+        }
+    }
+
+    if (editBodyState.showDialog) {
+        EditBodyMetricsDialog(
+            initialWeightKg = editBodyState.initialWeightKg,
+            initialHeightCm = editBodyState.initialHeightCm,
+            isSaving = editBodyState.isSaving,
+            errorMessage = editBodyState.errorMessage,
+            onDismiss = { viewModel.dismissEditBodyDialog() },
+            onSave = { weightKg, heightCm -> viewModel.saveBodyMetrics(weightKg, heightCm) }
+        )
+    }
 
     if (showInfoDialog) {
         MetricInfoDialog(
@@ -109,7 +146,8 @@ fun VitalDetailScreen(
     }
 
     Scaffold(
-        containerColor = LightBackground,
+        containerColor = Color.Transparent,
+        modifier = Modifier.appBackgroundGradient(),
         topBar = {
             TopAppBar(
                 title = {
@@ -130,6 +168,16 @@ fun VitalDetailScreen(
                     }
                 },
                 actions = {
+                    if (uiState.metricType == VitalMetricType.BODY_METRICS) {
+                        IconButton(onClick = { viewModel.openEditBodyDialog() }) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit Weight & Height",
+                                tint = VitalTealPrimary
+                            )
+                        }
+                    }
+
                     IconButton(onClick = { showInfoDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Info,
@@ -146,7 +194,7 @@ fun VitalDetailScreen(
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = LightBackground)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
         }
     ) { innerPadding ->
@@ -285,18 +333,35 @@ fun VitalDetailScreen(
                 if (uiState.historyRecords.isEmpty()) {
                     item {
                         Surface(
-                            color = PureWhite,
+                            color = CardSurface,
                             shape = RoundedCornerShape(12.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "No records logged for this time range.",
-                                fontSize = 13.sp,
-                                color = TextSecondary,
+                            Column(
                                 modifier = Modifier.padding(24.dp),
-                                textAlign = TextAlign.Center
-                            )
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "No records logged for this time range.",
+                                    fontSize = 13.sp,
+                                    color = TextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (uiState.metricType == VitalMetricType.BODY_METRICS) {
+                                    Button(
+                                        onClick = { viewModel.openEditBodyDialog() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = VitalTealPrimary,
+                                            contentColor = TextWhite
+                                        ),
+                                        shape = BioTraceTokens.PillShape
+                                    ) {
+                                        Text("Edit Weight & Height", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -340,7 +405,7 @@ fun TimeRangeSegmentedControl(
 @Composable
 fun HeroSummaryCard(uiState: VitalDetailUiState) {
     Surface(
-        color = PureWhite,
+        color = CardSurface,
         shape = BioTraceTokens.HeroCardShape,
         border = BioTraceTokens.CardHairlineBorder,
         modifier = Modifier.fillMaxWidth()
@@ -460,7 +525,7 @@ fun HeroSummaryCard(uiState: VitalDetailUiState) {
 @Composable
 fun InteractiveChartCard(uiState: VitalDetailUiState) {
     Surface(
-        color = PureWhite,
+        color = CardSurface,
         shape = RoundedCornerShape(16.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
         modifier = Modifier.fillMaxWidth()
@@ -830,7 +895,7 @@ fun SleepStackedBarCanvas(bars: List<SleepStageBarItem>) {
 @Composable
 fun SleepBreakdownCard(breakdown: SleepStagesBreakdown) {
     Surface(
-        color = PureWhite,
+        color = CardSurface,
         shape = RoundedCornerShape(16.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
         modifier = Modifier.fillMaxWidth()
@@ -882,7 +947,7 @@ fun SleepBreakdownCard(breakdown: SleepStagesBreakdown) {
 @Composable
 fun SummaryStatsStrip(stats: List<StatItem>) {
     Surface(
-        color = PureWhite,
+        color = CardSurface,
         shape = BioTraceTokens.BentoCardShape,
         border = BioTraceTokens.CardHairlineBorder,
         modifier = Modifier.fillMaxWidth()
@@ -939,7 +1004,7 @@ fun SummaryStatsStrip(stats: List<StatItem>) {
 @Composable
 fun VitalHistoryRecordRow(item: VitalHistoryItem) {
     Surface(
-        color = PureWhite,
+        color = CardSurface,
         shape = BioTraceTokens.RecordCardShape,
         border = BioTraceTokens.CardHairlineBorder,
         modifier = Modifier.fillMaxWidth()
