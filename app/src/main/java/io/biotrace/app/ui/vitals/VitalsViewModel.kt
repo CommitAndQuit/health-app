@@ -5,13 +5,20 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.biotrace.app.data.healthconnect.HealthConnectAvailability
 import io.biotrace.app.data.healthconnect.HealthConnectManager
+import io.biotrace.app.data.local.store.HealthOverviewCache
+import io.biotrace.app.domain.llm.LlmClient
 import io.biotrace.app.domain.model.ContinuousHeartRateHeroData
+import io.biotrace.app.domain.model.HealthOverview
+import io.biotrace.app.domain.model.HealthOverviewInput
+import io.biotrace.app.domain.model.HealthOverviewOutcome
 import io.biotrace.app.domain.model.MetricTimeRange
 import io.biotrace.app.domain.model.VitalDetailUiState
 import io.biotrace.app.domain.model.VitalMetricType
 import io.biotrace.app.domain.model.VitalPoint
 import io.biotrace.app.domain.model.VitalSummaryCardModel
 import io.biotrace.app.domain.repository.VitalsRepository
+import io.biotrace.app.domain.usecase.GenerateHealthOverviewUseCase
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +47,11 @@ data class VitalsUiState(
     val heroHeartRate: ContinuousHeartRateHeroData = ContinuousHeartRateHeroData(),
     val hrvSparkline: DashboardHrvSparkline = DashboardHrvSparkline(),
     val sleepSplit: DashboardSleepSplit = DashboardSleepSplit(),
+    val healthOverview: HealthOverview? = null,
+    val isLoadingOverview: Boolean = false,
+    val isGeminiConfigured: Boolean = true,
+    val hasHealthDataForOverview: Boolean = false,
+    val overviewError: String? = null,
     val isRefreshing: Boolean = false,
     val hasHealthConnectPermissions: Boolean = true,
     val availability: HealthConnectAvailability = HealthConnectAvailability.AVAILABLE,
@@ -55,13 +67,20 @@ data class VitalsUiState(
 @HiltViewModel
 class VitalsViewModel @Inject constructor(
     private val vitalsRepository: VitalsRepository,
-    private val healthConnectManager: HealthConnectManager
+    private val healthConnectManager: HealthConnectManager,
+    private val generateHealthOverviewUseCase: GenerateHealthOverviewUseCase,
+    private val healthOverviewCache: HealthOverviewCache,
+    private val llmClient: LlmClient
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(VitalsUiState())
+    private val _uiState = MutableStateFlow(
+        VitalsUiState(healthOverview = healthOverviewCache.getLatest())
+    )
     val uiState: StateFlow<VitalsUiState> = _uiState.asStateFlow()
 
     private var pendingBodyMetricsSave: Pair<Double?, Double?>? = null
+    private var latestOverviewInput: HealthOverviewInput = HealthOverviewInput()
+    private var overviewJob: Job? = null
 
     init {
         checkStatusAndRefresh()
@@ -103,22 +122,178 @@ class VitalsViewModel @Inject constructor(
                     vitalsRepository.getMetricDetailData(VitalMetricType.SLEEP, MetricTimeRange.DAY)
                 }.getOrNull()
 
+                val hrvSparkline = computeHrvSparkline(hrvPoints)
+                val sleepSplit = computeSleepSplit(sleepDetail)
+                val input = buildOverviewInput(
+                    cards = cards,
+                    heroHr = heroHr,
+                    hrvSparkline = hrvSparkline,
+                    sleepSplit = sleepSplit,
+                    weightKg = weightKg,
+                    heightCm = heightCm
+                )
+                latestOverviewInput = input
+
+                val isConfigured = runCatching { llmClient.isConfigured() }.getOrDefault(false)
+                val cachedOverview = healthOverviewCache.getLatest()
+
                 _uiState.update {
                     it.copy(
                         cards = cards,
                         heroHeartRate = heroHr,
-                        hrvSparkline = computeHrvSparkline(hrvPoints),
-                        sleepSplit = computeSleepSplit(sleepDetail),
+                        hrvSparkline = hrvSparkline,
+                        sleepSplit = sleepSplit,
+                        healthOverview = cachedOverview,
+                        isGeminiConfigured = isConfigured,
+                        hasHealthDataForOverview = input.hasAnyData(),
                         latestWeightKg = weightKg,
                         latestHeightCm = heightCm,
                         isRefreshing = false,
                         lastSyncTime = Instant.now()
                     )
                 }
+
+                maybeGenerateOverview(input, isConfigured, force = false)
             } catch (_: Exception) {
                 _uiState.update { it.copy(isRefreshing = false) }
             }
         }
+    }
+
+    fun refreshHealthOverview() {
+        viewModelScope.launch {
+            val isConfigured = runCatching { llmClient.isConfigured() }.getOrDefault(false)
+            _uiState.update {
+                it.copy(
+                    isGeminiConfigured = isConfigured,
+                    hasHealthDataForOverview = latestOverviewInput.hasAnyData()
+                )
+            }
+            maybeGenerateOverview(latestOverviewInput, isConfigured, force = true)
+        }
+    }
+
+    private fun maybeGenerateOverview(
+        input: HealthOverviewInput,
+        isConfigured: Boolean,
+        force: Boolean
+    ) {
+        if (!isConfigured) {
+            _uiState.update {
+                it.copy(
+                    isLoadingOverview = false,
+                    overviewError = null
+                )
+            }
+            return
+        }
+        if (!input.hasAnyData()) {
+            _uiState.update {
+                it.copy(
+                    isLoadingOverview = false,
+                    overviewError = null
+                )
+            }
+            return
+        }
+
+        val fingerprint = input.fingerprint()
+        if (!force && healthOverviewCache.isFresh(fingerprint)) {
+            return
+        }
+        if (!force && overviewJob?.isActive == true) {
+            return
+        }
+
+        overviewJob?.cancel()
+        overviewJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingOverview = true,
+                    overviewError = null
+                )
+            }
+
+            when (val outcome = generateHealthOverviewUseCase.execute(input)) {
+                is HealthOverviewOutcome.Success -> {
+                    healthOverviewCache.save(outcome.overview, fingerprint)
+                    _uiState.update {
+                        it.copy(
+                            healthOverview = outcome.overview,
+                            isLoadingOverview = false,
+                            isGeminiConfigured = true,
+                            overviewError = null
+                        )
+                    }
+                }
+                HealthOverviewOutcome.NotConfigured -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingOverview = false,
+                            isGeminiConfigured = false,
+                            overviewError = null
+                        )
+                    }
+                }
+                HealthOverviewOutcome.NoData -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingOverview = false,
+                            hasHealthDataForOverview = false,
+                            overviewError = null
+                        )
+                    }
+                }
+                is HealthOverviewOutcome.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingOverview = false,
+                            overviewError = outcome.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildOverviewInput(
+        cards: List<VitalSummaryCardModel>,
+        heroHr: ContinuousHeartRateHeroData,
+        hrvSparkline: DashboardHrvSparkline,
+        sleepSplit: DashboardSleepSplit,
+        weightKg: Double?,
+        heightCm: Double?
+    ): HealthOverviewInput {
+        val byType = cards.associateBy { it.metricType }
+        val rhrCard = byType[VitalMetricType.RESTING_HEART_RATE]
+        val sleepCard = byType[VitalMetricType.SLEEP]
+        val stepsCard = byType[VitalMetricType.STEPS]
+        val spo2Card = byType[VitalMetricType.SPO2]
+        val caloriesCard = byType[VitalMetricType.CALORIES_DISTANCE]
+
+        val sleepDuration = when {
+            sleepSplit.durationFormatted != "--" -> sleepSplit.durationFormatted
+            !sleepCard?.badgeText.isNullOrBlank() && sleepCard?.badgeText != "No Session" -> sleepCard?.badgeText
+            else -> null
+        }
+
+        return HealthOverviewInput(
+            latestHeartRateBpm = heroHr.latestBpm,
+            restingHeartRateBpm = heroHr.restingHrBpm ?: rhrCard?.primaryValue?.toIntOrNull(),
+            heartRateMinBpm = heroHr.dailyMinBpm,
+            heartRateMaxBpm = heroHr.dailyMaxBpm,
+            latestHrvMs = hrvSparkline.latestHrvMs,
+            sleepDurationFormatted = sleepDuration,
+            sleepDeepPct = sleepSplit.deepPercentage.takeIf { sleepSplit.totalMinutes > 0 },
+            sleepRemPct = sleepSplit.remPercentage.takeIf { sleepSplit.totalMinutes > 0 },
+            sleepLightPct = sleepSplit.lightPercentage.takeIf { sleepSplit.totalMinutes > 0 },
+            steps = stepsCard?.primaryValue?.takeIf { it != "--" && it != "0" },
+            spo2 = spo2Card?.primaryValue?.takeIf { it != "--" },
+            activeCalories = caloriesCard?.primaryValue?.takeIf { it != "--" && it != "0" },
+            distance = caloriesCard?.secondaryText?.takeIf { it != "0.00 km" },
+            weightKg = weightKg,
+            heightCm = heightCm
+        )
     }
 
     fun openEditBodyDialog() {

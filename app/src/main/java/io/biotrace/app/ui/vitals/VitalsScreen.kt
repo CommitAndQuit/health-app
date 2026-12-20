@@ -26,20 +26,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Nightlight
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -70,6 +74,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.biotrace.app.data.healthconnect.HealthConnectAvailability
 import io.biotrace.app.data.healthconnect.HealthConnectManager
 import io.biotrace.app.domain.model.ContinuousHeartRateHeroData
+import io.biotrace.app.domain.model.HealthOverview
 import io.biotrace.app.domain.model.VitalMetricType
 import io.biotrace.app.domain.model.VitalSummaryCardModel
 import io.biotrace.app.ui.theme.BioTraceTokens
@@ -78,6 +83,7 @@ import io.biotrace.app.ui.theme.CardBorder
 import io.biotrace.app.ui.theme.CardSurface
 import io.biotrace.app.ui.theme.CobaltBluePrimary
 import io.biotrace.app.ui.theme.CobaltBlueSoftTint
+import io.biotrace.app.ui.theme.CoralAlertPrimary
 import io.biotrace.app.ui.theme.DividerSubtle
 import io.biotrace.app.ui.theme.HeartRateRedPrimary
 import io.biotrace.app.ui.theme.HeartRateRedSoftTint
@@ -218,7 +224,20 @@ fun VitalsScreen(
                     }
                 }
 
-                // 3. Heart Rate Hero Card
+                // 3. Health Overview Card (AI summary above Heart Rate)
+                item {
+                    HealthOverviewCard(
+                        overview = uiState.healthOverview,
+                        isLoading = uiState.isLoadingOverview,
+                        isGeminiConfigured = uiState.isGeminiConfigured,
+                        hasHealthData = uiState.hasHealthDataForOverview,
+                        errorMessage = uiState.overviewError,
+                        onRefresh = { viewModel.refreshHealthOverview() },
+                        onOpenSettings = onNavigateToSettings
+                    )
+                }
+
+                // 4. Heart Rate Hero Card
                 item {
                     HeartRateHeroCard(
                         heroData = uiState.heroHeartRate,
@@ -440,6 +459,218 @@ private fun HealthConnectPromptCard(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HealthOverviewCard(
+    overview: HealthOverview?,
+    isLoading: Boolean,
+    isGeminiConfigured: Boolean,
+    hasHealthData: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Surface(
+        color = CardSurface,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, CardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(VitalMintSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = VitalTealPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Health Overview",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (overview != null && overview.statusLabel.isNotBlank()) {
+                        Surface(
+                            color = VitalMintSoft,
+                            shape = BioTraceTokens.PillShape
+                        ) {
+                            Text(
+                                text = overview.statusLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VitalTealPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (isGeminiConfigured && hasHealthData) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(InnerWellSurface)
+                                .clickable(enabled = !isLoading, onClick = onRefresh),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = VitalTealPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh Health Overview",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            when {
+                !isGeminiConfigured && overview == null -> {
+                    Text(
+                        text = "Add your Gemini API key in Settings to generate a short overview of your Health Connect data.",
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onOpenSettings,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VitalTealPrimary,
+                            contentColor = TextWhite
+                        ),
+                        shape = BioTraceTokens.PillShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Configure Key",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                !hasHealthData && overview == null -> {
+                    Text(
+                        text = "Sync Health Connect data to generate a short health overview.",
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = TextSecondary
+                    )
+                }
+
+                isLoading && overview == null -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = VitalTealPrimary
+                        )
+                        Text(
+                            text = "Summarizing your Health Connect vitals...",
+                            fontSize = 13.sp,
+                            color = TextSecondary
+                        )
+                    }
+                }
+
+                errorMessage != null && overview == null -> {
+                    Text(
+                        text = errorMessage,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = CoralAlertPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = onRefresh,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Retry",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VitalTealPrimary
+                        )
+                    }
+                }
+
+                overview != null -> {
+                    Text(
+                        text = overview.summary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = TextPrimary
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val updatedLabel = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+                        .format(overview.generatedAt.atZone(ZoneId.systemDefault()))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Updated $updatedLabel · AI summary, not medical advice",
+                            fontSize = 11.sp,
+                            color = TextMuted
+                        )
+                    }
+
+                    if (errorMessage != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Refresh failed: $errorMessage",
+                            fontSize = 11.sp,
+                            color = CoralAlertPrimary
+                        )
+                    }
                 }
             }
         }

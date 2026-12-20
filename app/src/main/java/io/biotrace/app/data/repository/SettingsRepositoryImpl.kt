@@ -1,6 +1,8 @@
 package io.biotrace.app.data.repository
 
+import io.biotrace.app.data.llm.GeminiClient
 import io.biotrace.app.data.local.database.BioTraceDatabase
+import io.biotrace.app.data.local.store.HealthOverviewCache
 import io.biotrace.app.domain.repository.SettingsRepository
 import io.biotrace.app.domain.security.KeystoreManager
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +20,8 @@ import javax.inject.Singleton
 @Singleton
 class SettingsRepositoryImpl @Inject constructor(
     private val keystoreManager: KeystoreManager,
-    private val database: BioTraceDatabase
+    private val database: BioTraceDatabase,
+    private val healthOverviewCache: HealthOverviewCache
 ) : SettingsRepository {
 
     private val httpClient = OkHttpClient.Builder()
@@ -44,7 +47,7 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun testApiKey(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$apiKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/${GeminiClient.MODEL_NAME}:generateContent?key=$apiKey"
             val payload = JSONObject().apply {
                 put(
                     "contents",
@@ -85,5 +88,6 @@ class SettingsRepositoryImpl @Inject constructor(
         database.labBiomarkerDao().deleteAll()
         database.mealDao().deleteAll()
         database.chatHistoryDao().clearHistory()
+        healthOverviewCache.clear()
     }
 }

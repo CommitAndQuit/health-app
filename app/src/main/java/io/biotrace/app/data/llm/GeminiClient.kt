@@ -28,7 +28,7 @@ class GeminiClient @Inject constructor(
 
     companion object {
         const val PROVIDER_NAME = "gemini"
-        const val MODEL_NAME = "gemini-2.5-flash"
+        const val MODEL_NAME = "gemini-helium"
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
         private const val SYSTEM_INSTRUCTION =
             "You are BioTrace, an intelligent, private, local-first health & biomarker intelligence assistant. " +
@@ -125,7 +125,7 @@ class GeminiClient @Inject constructor(
         throw LlmNotConfiguredException()
     }
 
-    private fun buildRequestBody(
+    internal fun buildRequestBody(
         prompt: String,
         systemInstructionOverride: String? = null,
         responseSchema: JSONObject? = null,
@@ -146,11 +146,9 @@ class GeminiClient @Inject constructor(
             put("temperature", temperature ?: 0.2)
             if (responseMimeType != null) {
                 put("responseMimeType", responseMimeType)
-                put("response_mime_type", responseMimeType)
             }
             if (responseSchema != null) {
                 put("responseSchema", responseSchema)
-                put("response_schema", responseSchema)
             }
         }
 
