@@ -24,7 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.biotrace.app.ui.theme.TextPrimary
+import io.biotrace.app.ui.theme.TextWhite
 import io.biotrace.app.ui.theme.VitalMintSoft
 import io.biotrace.app.ui.theme.VitalTealPrimary
 
@@ -50,7 +50,7 @@ fun BioTraceTopBar(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = TextPrimary
+                    tint = TextWhite
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
@@ -58,7 +58,7 @@ fun BioTraceTopBar(
 
         Text(
             text = title,
-            color = TextPrimary,
+            color = TextWhite,
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.4).sp

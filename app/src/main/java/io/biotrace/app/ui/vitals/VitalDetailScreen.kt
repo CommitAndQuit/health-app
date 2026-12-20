@@ -4,8 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,17 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -73,16 +64,14 @@ import androidx.compose.ui.unit.sp
 import androidx.health.connect.client.PermissionController
 import androidx.hilt.navigation.compose.hiltViewModel
 import io.biotrace.app.data.healthconnect.HealthConnectManager
-import io.biotrace.app.domain.model.ChartPoint
 import io.biotrace.app.domain.model.MetricTimeRange
-import io.biotrace.app.domain.model.RangeBarItem
-import io.biotrace.app.domain.model.SleepStageBarItem
 import io.biotrace.app.domain.model.SleepStagesBreakdown
 import io.biotrace.app.domain.model.StatItem
 import io.biotrace.app.domain.model.StatusBadge
 import io.biotrace.app.domain.model.VitalDetailUiState
 import io.biotrace.app.domain.model.VitalHistoryItem
 import io.biotrace.app.domain.model.VitalMetricType
+import io.biotrace.app.ui.vitals.charts.MetricChartCard
 import io.biotrace.app.ui.theme.BioOrange
 import io.biotrace.app.ui.theme.BioOrangePrimary
 import io.biotrace.app.ui.theme.BioTraceTokens
@@ -92,6 +81,7 @@ import io.biotrace.app.ui.theme.ClinicalEmerald
 import io.biotrace.app.ui.theme.CoralAlertPrimary
 import io.biotrace.app.ui.theme.InnerWellSurface
 import io.biotrace.app.ui.theme.LightBackground
+import io.biotrace.app.ui.theme.NumericFontFeature
 import io.biotrace.app.ui.theme.PureWhite
 import io.biotrace.app.ui.theme.SoftInputBg
 import io.biotrace.app.ui.theme.SolarAmberPrimary
@@ -102,7 +92,6 @@ import io.biotrace.app.ui.theme.TextWhite
 import io.biotrace.app.ui.theme.VitalTealPrimary
 import io.biotrace.app.ui.theme.appBackgroundGradient
 import java.time.Instant
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,7 +144,7 @@ fun VitalDetailScreen(
                         text = uiState.metricType.title,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = TextDark
+                        color = TextWhite
                     )
                 },
                 navigationIcon = {
@@ -163,7 +152,7 @@ fun VitalDetailScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = TextDark
+                            tint = TextWhite
                         )
                     }
                 },
@@ -173,7 +162,7 @@ fun VitalDetailScreen(
                             Icon(
                                 imageVector = Icons.Default.Edit,
                                 contentDescription = "Edit Weight & Height",
-                                tint = VitalTealPrimary
+                                tint = TextWhite
                             )
                         }
                     }
@@ -182,7 +171,7 @@ fun VitalDetailScreen(
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = "Metric Info",
-                            tint = TextSecondary
+                            tint = TextWhite
                         )
                     }
 
@@ -190,7 +179,7 @@ fun VitalDetailScreen(
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh",
-                            tint = TextDark
+                            tint = TextWhite
                         )
                     }
                 },
@@ -285,9 +274,9 @@ fun VitalDetailScreen(
                     HeroSummaryCard(uiState = uiState)
                 }
 
-                // 4. Interactive Compose Canvas Chart
+                // 4. Interactive Time-Scaled Chart
                 item {
-                    InteractiveChartCard(uiState = uiState)
+                    MetricChartCard(uiState = uiState)
                 }
 
                 // 5. Sleep Stages Summary (Specialized for SLEEP)
@@ -462,9 +451,11 @@ fun HeroSummaryCard(uiState: VitalDetailUiState) {
                     Text(
                         text = uiState.headlineValue,
                         fontSize = 38.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.ExtraBold,
                         color = TextDark,
-                        lineHeight = 40.sp
+                        lineHeight = 40.sp,
+                        letterSpacing = (-0.8).sp,
+                        style = TextStyle(fontFeatureSettings = NumericFontFeature)
                     )
                     if (uiState.headlineUnit.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
@@ -517,376 +508,6 @@ fun HeroSummaryCard(uiState: VitalDetailUiState) {
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-fun InteractiveChartCard(uiState: VitalDetailUiState) {
-    Surface(
-        color = CardSurface,
-        shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Text(
-                text = "${uiState.metricType.title} Trend (${uiState.selectedRange.label})",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextDark
-            )
-            Text(
-                text = "Touch and drag to inspect readings",
-                fontSize = 11.sp,
-                color = TextMuted
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp)
-            ) {
-                when {
-                    uiState.metricType == VitalMetricType.SLEEP && uiState.sleepBars.isNotEmpty() -> {
-                        SleepStackedBarCanvas(bars = uiState.sleepBars)
-                    }
-                    uiState.rangeBars.isNotEmpty() -> {
-                        RangeBarsCanvas(
-                            bars = uiState.rangeBars,
-                            referenceLine = uiState.referenceLineValue,
-                            accentColor = uiState.metricType.accentColor
-                        )
-                    }
-                    uiState.points.isNotEmpty() -> {
-                        InteractiveTimeSeriesCanvas(
-                            points = uiState.points,
-                            referenceLine = uiState.referenceLineValue,
-                            accentColor = uiState.metricType.accentColor
-                        )
-                    }
-                    else -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "No time-series data available for this range.",
-                                fontSize = 12.sp,
-                                color = TextMuted
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun InteractiveTimeSeriesCanvas(
-    points: List<ChartPoint>,
-    referenceLine: Float?,
-    accentColor: Color
-) {
-    var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
-
-    val values = points.map { it.value }
-    val minVal = (values.minOrNull() ?: 0f).coerceAtLeast(0f)
-    val maxVal = (values.maxOrNull() ?: 100f).coerceAtLeast(minVal + 10f)
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Scrubbing tooltip readout
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            selectedIndex?.let { idx ->
-                val p = points.getOrNull(idx)
-                if (p != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            color = p.color ?: accentColor,
-                            shape = RoundedCornerShape(4.dp)
-                        ) {
-                            Text(
-                                text = "${p.value.roundToInt()} ${p.note ?: ""}",
-                                color = PureWhite,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = p.xLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = TextDark
-                        )
-                    }
-                }
-            }
-        }
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(points) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            val step = size.width / points.size.coerceAtLeast(1)
-                            selectedIndex = (offset.x / step).toInt().coerceIn(0, points.size - 1)
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            val step = size.width / points.size.coerceAtLeast(1)
-                            selectedIndex = (change.position.x / step).toInt().coerceIn(0, points.size - 1)
-                        },
-                        onDragEnd = { selectedIndex = null },
-                        onDragCancel = { selectedIndex = null }
-                    )
-                }
-                .pointerInput(points) {
-                    detectTapGestures { offset ->
-                        val step = size.width / points.size.coerceAtLeast(1)
-                        selectedIndex = (offset.x / step).toInt().coerceIn(0, points.size - 1)
-                    }
-                }
-        ) {
-            val w = size.width
-            val h = size.height
-            val paddingBottom = 16f
-            val chartH = h - paddingBottom
-            val range = (maxVal - minVal).coerceAtLeast(1f)
-
-            // Draw horizontal reference grid lines
-            val gridLines = 4
-            for (i in 0..gridLines) {
-                val y = chartH - (i.toFloat() / gridLines) * chartH
-                drawLine(
-                    color = Color(0xFFF1F5F9),
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = 1f
-                )
-            }
-
-            // Draw optional reference line
-            referenceLine?.let { ref ->
-                if (ref in minVal..maxVal) {
-                    val refY = chartH - ((ref - minVal) / range) * chartH
-                    drawLine(
-                        color = Color(0xFF94A3B8),
-                        start = Offset(0f, refY),
-                        end = Offset(w, refY),
-                        strokeWidth = 1.5.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
-                    )
-                }
-            }
-
-            if (points.size < 2) {
-                // Single point
-                if (points.isNotEmpty()) {
-                    val p = points.first()
-                    val y = chartH - ((p.value - minVal) / range) * chartH
-                    drawCircle(color = p.color ?: accentColor, radius = 6.dp.toPx(), center = Offset(w / 2f, y))
-                }
-                return@Canvas
-            }
-
-            val stepX = w / (points.size - 1)
-            val linePath = Path()
-            val fillPath = Path()
-
-            fillPath.moveTo(0f, chartH)
-
-            points.forEachIndexed { i, p ->
-                val x = i * stepX
-                val y = chartH - ((p.value - minVal) / range) * chartH
-
-                if (i == 0) {
-                    linePath.moveTo(x, y)
-                    fillPath.lineTo(x, y)
-                } else {
-                    linePath.lineTo(x, y)
-                    fillPath.lineTo(x, y)
-                }
-            }
-
-            fillPath.lineTo(w, chartH)
-            fillPath.close()
-
-            // Draw shaded gradient underneath
-            drawPath(
-                path = fillPath,
-                color = accentColor.copy(alpha = 0.08f)
-            )
-
-            // Draw stroke line
-            drawPath(
-                path = linePath,
-                color = accentColor,
-                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            // Draw node points
-            points.forEachIndexed { i, p ->
-                val x = i * stepX
-                val y = chartH - ((p.value - minVal) / range) * chartH
-                val ptColor = p.color ?: accentColor
-
-                drawCircle(
-                    color = PureWhite,
-                    radius = 4.dp.toPx(),
-                    center = Offset(x, y)
-                )
-                drawCircle(
-                    color = ptColor,
-                    radius = 3.dp.toPx(),
-                    center = Offset(x, y)
-                )
-            }
-
-            // Draw scrubber cursor
-            selectedIndex?.let { idx ->
-                val x = idx * stepX
-                val y = chartH - ((points[idx].value - minVal) / range) * chartH
-                drawLine(
-                    color = TextDark,
-                    start = Offset(x, 0f),
-                    end = Offset(x, chartH),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                )
-                drawCircle(
-                    color = PureWhite,
-                    radius = 7.dp.toPx(),
-                    center = Offset(x, y)
-                )
-                drawCircle(
-                    color = points[idx].color ?: accentColor,
-                    radius = 5.dp.toPx(),
-                    center = Offset(x, y)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun RangeBarsCanvas(
-    bars: List<RangeBarItem>,
-    referenceLine: Float?,
-    accentColor: Color
-) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val maxVal = (bars.maxOfOrNull { it.max } ?: 100f).coerceAtLeast(10f)
-        val minVal = 0f
-        val range = (maxVal - minVal).coerceAtLeast(1f)
-
-        // Draw horizontal reference lines
-        referenceLine?.let { ref ->
-            val refY = h - ((ref - minVal) / range) * h
-            drawLine(
-                color = Color(0xFFCBD5E1),
-                start = Offset(0f, refY),
-                end = Offset(w, refY),
-                strokeWidth = 1.5.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
-            )
-        }
-
-        val barCount = bars.size
-        val barWidth = (w / barCount * 0.5f).coerceIn(4.dp.toPx(), 24.dp.toPx())
-        val slotWidth = w / barCount
-
-        bars.forEachIndexed { i, bar ->
-            val centerX = i * slotWidth + slotWidth / 2f
-            val topY = h - ((bar.max - minVal) / range) * h
-            val bottomY = h - ((bar.min - minVal) / range) * h
-            val avgY = h - ((bar.avg - minVal) / range) * h
-            val barColor = bar.color ?: accentColor
-
-            // Background bar (min to max)
-            drawRoundRect(
-                color = barColor.copy(alpha = 0.35f),
-                topLeft = Offset(centerX - barWidth / 2f, topY),
-                size = Size(barWidth, (bottomY - topY).coerceAtLeast(4f)),
-                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-            )
-
-            // Average dot
-            drawCircle(
-                color = barColor,
-                radius = (barWidth * 0.45f).coerceAtLeast(3.dp.toPx()),
-                center = Offset(centerX, avgY)
-            )
-        }
-    }
-}
-
-@Composable
-fun SleepStackedBarCanvas(bars: List<SleepStageBarItem>) {
-    val colors = listOf(
-        Color(0xFF3B82F6), // Deep
-        Color(0xFF60A5FA), // Light
-        Color(0xFF818CF8), // REM
-        Color(0xFFF59E0B)  // Awake
-    )
-
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val goalLineMinutes = 420f // 7 hours
-        val maxMinutes = (bars.maxOfOrNull { it.totalMinutes } ?: 480f).coerceAtLeast(goalLineMinutes + 60f)
-
-        // Draw 7h goal dashed line
-        val goalY = h - (goalLineMinutes / maxMinutes) * h
-        drawLine(
-            color = Color(0xFF8B5CF6),
-            start = Offset(0f, goalY),
-            end = Offset(w, goalY),
-            strokeWidth = 1.5.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
-        )
-
-        val slotWidth = w / bars.size
-        val barWidth = (slotWidth * 0.55f).coerceIn(6.dp.toPx(), 28.dp.toPx())
-
-        bars.forEachIndexed { i, bar ->
-            val centerX = i * slotWidth + slotWidth / 2f
-            var currentY = h
-
-            val stages = listOf(
-                bar.deepMinutes,
-                bar.lightMinutes,
-                bar.remMinutes,
-                bar.awakeMinutes
-            )
-
-            stages.forEachIndexed { sIdx, stageMin ->
-                val segHeight = (stageMin / maxMinutes) * h
-                val segTop = currentY - segHeight
-
-                drawRoundRect(
-                    color = colors[sIdx],
-                    topLeft = Offset(centerX - barWidth / 2f, segTop),
-                    size = Size(barWidth, segHeight),
-                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                )
-                currentY = segTop
             }
         }
     }
@@ -981,8 +602,9 @@ fun SummaryStatsStrip(stats: List<StatItem>) {
                             Text(
                                 text = stat.value,
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.Black,
-                                color = TextDark
+                                fontWeight = FontWeight.ExtraBold,
+                                color = TextDark,
+                                style = TextStyle(fontFeatureSettings = NumericFontFeature)
                             )
                             if (stat.unit.isNotEmpty()) {
                                 Spacer(modifier = Modifier.width(2.dp))
@@ -1045,7 +667,8 @@ fun VitalHistoryRecordRow(item: VitalHistoryItem) {
                         text = item.primaryValue,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = TextDark
+                        color = TextDark,
+                        style = TextStyle(fontFeatureSettings = NumericFontFeature)
                     )
                     if (item.primaryUnit.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(3.dp))

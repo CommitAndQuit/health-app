@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,7 @@ import io.biotrace.app.ui.theme.HeartRateRedSoftTint
 import io.biotrace.app.ui.theme.IndigoSleepPrimary
 import io.biotrace.app.ui.theme.IndigoSleepSoftTint
 import io.biotrace.app.ui.theme.InnerWellSurface
+import io.biotrace.app.ui.theme.NumericFontFeature
 import io.biotrace.app.ui.theme.SleepDeepColor
 import io.biotrace.app.ui.theme.SleepLightColor
 import io.biotrace.app.ui.theme.SleepRemColor
@@ -345,7 +347,7 @@ private fun VitalSyncHeader(
             text = "VitalSync",
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary,
+            color = TextWhite,
             letterSpacing = (-0.6).sp
         )
 
@@ -757,7 +759,8 @@ private fun HeartRateHeroCard(
                         fontSize = 40.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
-                        letterSpacing = (-1).sp
+                        letterSpacing = (-1).sp,
+                        style = TextStyle(fontFeatureSettings = NumericFontFeature)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
@@ -960,7 +963,8 @@ private fun StepsMetricCard(
             fontWeight = FontWeight.Bold,
             color = TextPrimary,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(fontFeatureSettings = NumericFontFeature)
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -1006,7 +1010,8 @@ private fun HrvMetricCard(
                 text = valueText,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary
+                color = TextPrimary,
+                style = TextStyle(fontFeatureSettings = NumericFontFeature)
             )
             if (hrv.latestHrvMs != null) {
                 Spacer(modifier = Modifier.width(4.dp))
@@ -1069,7 +1074,8 @@ private fun SimpleMetricCard(
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(fontFeatureSettings = NumericFontFeature)
             )
             if (unit.isNotBlank() && value != "--") {
                 Spacer(modifier = Modifier.width(4.dp))

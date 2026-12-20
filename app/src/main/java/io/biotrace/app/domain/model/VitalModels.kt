@@ -100,7 +100,8 @@ data class SleepStageBarItem(
     val lightMinutes: Float,
     val remMinutes: Float,
     val awakeMinutes: Float,
-    val totalMinutes: Float
+    val totalMinutes: Float,
+    val otherMinutes: Float = 0f
 )
 
 data class SleepStagesBreakdown(
@@ -210,6 +211,9 @@ data class VitalDetailUiState(
     val historyRecords: List<VitalHistoryItem> = emptyList(),
     val alertBanner: AlertBannerData? = null,
     val referenceLineValue: Float? = null,
+    val referenceLineLabel: String? = null,
+    val chartWindowStart: Instant? = null,
+    val chartWindowEnd: Instant? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val isHistoricalAnchor: Boolean = false,

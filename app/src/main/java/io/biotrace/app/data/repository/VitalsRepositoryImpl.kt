@@ -14,6 +14,8 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.request.AggregateGroupByDurationRequest
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -65,6 +67,7 @@ import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.Period
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -72,6 +75,7 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
+import kotlin.reflect.KClass
 
 @Singleton
 class VitalsRepositoryImpl @Inject constructor(
@@ -845,6 +849,33 @@ class VitalsRepositoryImpl @Inject constructor(
         }
     }
 
+    private suspend fun <T : Record> HealthConnectClient.readAllRecords(
+        recordType: KClass<T>,
+        timeRangeFilter: TimeRangeFilter,
+        ascendingOrder: Boolean = true,
+        pageSize: Int = 1000,
+        maxPages: Int = 20
+    ): List<T> {
+        val all = mutableListOf<T>()
+        var pageToken: String? = null
+        var pages = 0
+        do {
+            val response = readRecords(
+                ReadRecordsRequest(
+                    recordType = recordType,
+                    timeRangeFilter = timeRangeFilter,
+                    ascendingOrder = ascendingOrder,
+                    pageSize = pageSize,
+                    pageToken = pageToken
+                )
+            )
+            all.addAll(response.records)
+            pageToken = response.pageToken
+            pages++
+        } while (!pageToken.isNullOrEmpty() && pages < maxPages)
+        return all
+    }
+
     private suspend fun getHeartRateDetailData(range: MetricTimeRange): VitalDetailUiState {
         val zoneId = ZoneId.systemDefault()
         val now = Instant.now()
@@ -871,15 +902,19 @@ class VitalsRepositoryImpl @Inject constructor(
                 maxBpm = agg[HeartRateRecord.BPM_MAX] ?: 0L
                 avgBpm = agg[HeartRateRecord.BPM_AVG] ?: 0L
 
-                val records = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = HeartRateRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
-                    )
-                ).records
+                val records = c.readAllRecords(
+                    recordType = HeartRateRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, now),
+                    ascendingOrder = true
+                )
 
-                val samples = records.flatMap { it.samples }
+                val samples = records.flatMap { it.samples }.sortedBy { it.time }
+                if (samples.isNotEmpty()) {
+                    if (minBpm == 0L) minBpm = samples.minOf { it.beatsPerMinute }
+                    if (maxBpm == 0L) maxBpm = samples.maxOf { it.beatsPerMinute }
+                    if (avgBpm == 0L) avgBpm = samples.map { it.beatsPerMinute }.average().roundToInt().toLong()
+                }
+
                 if (range == MetricTimeRange.DAY) {
                     samples.forEach { s ->
                         points.add(
@@ -893,11 +928,11 @@ class VitalsRepositoryImpl @Inject constructor(
                     }
                 } else {
                     val grouped = samples.groupBy { it.time.atZone(zoneId).toLocalDate() }
-                    grouped.forEach { (date, dSamples) ->
+                    grouped.toSortedMap().forEach { (date, dSamples) ->
                         val dMin = dSamples.minOf { it.beatsPerMinute }.toFloat()
                         val dMax = dSamples.maxOf { it.beatsPerMinute }.toFloat()
                         val dAvg = dSamples.map { it.beatsPerMinute }.average().toFloat()
-                        val dInstant = date.atStartOfDay(zoneId).toInstant()
+                        val dInstant = date.atTime(12, 0).atZone(zoneId).toInstant()
                         rangeBars.add(
                             RangeBarItem(
                                 label = dateFormatter.format(dInstant.atZone(zoneId)),
@@ -938,7 +973,7 @@ class VitalsRepositoryImpl @Inject constructor(
         }
 
         val insight = if (avgBpm > 0 || points.isNotEmpty() || rangeBars.isNotEmpty()) {
-            "Daily range spanned $minBpm–$maxBpm bpm with an average cardiovascular pace of $avgBpm bpm across active intervals."
+            "Range spanned $minBpm–$maxBpm bpm with an average cardiovascular pace of $avgBpm bpm across tracked intervals."
         } else {
             "No heart rate readings recorded for this range."
         }
@@ -955,6 +990,8 @@ class VitalsRepositoryImpl @Inject constructor(
             points = points,
             rangeBars = rangeBars,
             historyRecords = historyItems,
+            chartWindowStart = startTime,
+            chartWindowEnd = now,
             dataSourceLabel = "Health Connect"
         )
     }
@@ -965,54 +1002,83 @@ class VitalsRepositoryImpl @Inject constructor(
         val days = range.days.toLong()
         val startTime = now.minus(Duration.ofDays(days))
 
-        val points = mutableListOf<ChartPoint>()
-        val historyItems = mutableListOf<VitalHistoryItem>()
+        val pointsByDate = sortedMapOf<LocalDate, ChartPoint>()
+        val historyByDate = sortedMapOf<LocalDate, VitalHistoryItem>()
+        var hasDerived = false
 
         try {
             val c = client
             if (c != null) {
-                val sleepRecords = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = SleepSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
+                // 1. Prefer native RestingHeartRateRecord entries
+                val nativeRecords = c.readAllRecords(
+                    recordType = RestingHeartRateRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, now),
+                    ascendingOrder = true
+                )
+                nativeRecords.groupBy { it.time.atZone(zoneId).toLocalDate() }.forEach { (date, recs) ->
+                    val latest = recs.last()
+                    val rhr = latest.beatsPerMinute.toInt()
+                    pointsByDate[date] = ChartPoint(
+                        timestamp = latest.time,
+                        xLabel = dateFormatter.format(latest.time.atZone(zoneId)),
+                        value = rhr.toFloat(),
+                        note = "Measured"
                     )
-                ).records
+                    historyByDate[date] = VitalHistoryItem(
+                        id = "rhr_${latest.time.toEpochMilli()}",
+                        timestamp = latest.time,
+                        formattedTime = fullDateTimeFormatter.format(latest.time.atZone(zoneId)),
+                        primaryValue = "$rhr",
+                        primaryUnit = "bpm",
+                        secondaryDetail = "Recorded resting heart rate",
+                        badge = StatusBadge("RESTING", BioOrangePrimary, BioOrangeSoftTint),
+                        deviceSource = "Health Connect"
+                    )
+                }
+
+                // 2. Fall back to sleep-window 5th-percentile HR only for dates missing a native record
+                val sleepRecords = c.readAllRecords(
+                    recordType = SleepSessionRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, now),
+                    ascendingOrder = true
+                )
 
                 for (session in sleepRecords) {
-                    val hrRecords = c.readRecords(
-                        ReadRecordsRequest(
-                            recordType = HeartRateRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(session.startTime, session.endTime)
-                        )
-                    ).records
+                    val date = session.endTime.atZone(zoneId).toLocalDate()
+                    if (pointsByDate.containsKey(date)) continue
+                    val hrRecords = c.readAllRecords(
+                        recordType = HeartRateRecord::class,
+                        timeRangeFilter = TimeRangeFilter.between(session.startTime, session.endTime),
+                        ascendingOrder = true
+                    )
                     val samples = hrRecords.flatMap { it.samples }.map { it.beatsPerMinute.toInt() }
                     val rhr = VitalsCalculations.calculateRestingHeartRate5thPercentile(samples)
                     if (rhr != null) {
-                        points.add(
-                            ChartPoint(
-                                timestamp = session.endTime,
-                                xLabel = dateFormatter.format(session.endTime.atZone(zoneId)),
-                                value = rhr.toFloat(),
-                                note = "Sleep 5th-pct"
-                            )
+                        hasDerived = true
+                        pointsByDate[date] = ChartPoint(
+                            timestamp = session.endTime,
+                            xLabel = dateFormatter.format(session.endTime.atZone(zoneId)),
+                            value = rhr.toFloat(),
+                            note = "Sleep 5th-pct"
                         )
-                        historyItems.add(
-                            VitalHistoryItem(
-                                id = "sleep_rhr_${session.endTime.toEpochMilli()}",
-                                timestamp = session.endTime,
-                                formattedTime = fullDateTimeFormatter.format(session.endTime.atZone(zoneId)),
-                                primaryValue = "$rhr",
-                                primaryUnit = "bpm",
-                                secondaryDetail = "Overnight 5th-percentile sleeping HR",
-                                badge = StatusBadge("SLEEP 5TH%", BioOrangePrimary, BioOrangeSoftTint),
-                                deviceSource = "Health Connect • Derived"
-                            )
+                        historyByDate[date] = VitalHistoryItem(
+                            id = "sleep_rhr_${session.endTime.toEpochMilli()}",
+                            timestamp = session.endTime,
+                            formattedTime = fullDateTimeFormatter.format(session.endTime.atZone(zoneId)),
+                            primaryValue = "$rhr",
+                            primaryUnit = "bpm",
+                            secondaryDetail = "Overnight 5th-percentile sleeping HR",
+                            badge = StatusBadge("SLEEP 5TH%", BioOrangePrimary, BioOrangeSoftTint),
+                            deviceSource = "Health Connect • Derived"
                         )
                     }
                 }
             }
         } catch (_: Exception) {}
+
+        val points = pointsByDate.values.sortedBy { it.timestamp }
+        val historyItems = historyByDate.values.sortedByDescending { it.timestamp }
+        val sourceLabel = if (hasDerived) "Health Connect • Derived" else "Health Connect"
 
         if (points.isEmpty()) {
             return VitalDetailUiState(
@@ -1026,7 +1092,11 @@ class VitalsRepositoryImpl @Inject constructor(
                 summaryStats = emptyList(),
                 points = emptyList(),
                 historyRecords = emptyList(),
-                dataSourceLabel = "Health Connect • Derived"
+                referenceLineValue = 65f,
+                referenceLineLabel = "65 bpm",
+                chartWindowStart = startTime,
+                chartWindowEnd = now,
+                dataSourceLabel = sourceLabel
             )
         }
 
@@ -1040,7 +1110,11 @@ class VitalsRepositoryImpl @Inject constructor(
             StatItem("Highest", "$maxVal", "bpm")
         )
 
-        val insight = "Overnight resting heart rate baseline averaged $avgVal bpm, computed dynamically from sleep window 5th-percentile samples."
+        val insight = if (hasDerived) {
+            "Resting heart rate averaged $avgVal bpm using Health Connect records with sleep-window 5th-percentile fallback where missing."
+        } else {
+            "Resting heart rate averaged $avgVal bpm across recorded Health Connect entries."
+        }
 
         return VitalDetailUiState(
             metricType = VitalMetricType.RESTING_HEART_RATE,
@@ -1052,9 +1126,12 @@ class VitalsRepositoryImpl @Inject constructor(
             calloutInsight = insight,
             summaryStats = stats,
             points = points,
-            historyRecords = historyItems.reversed(),
+            historyRecords = historyItems,
             referenceLineValue = 65f,
-            dataSourceLabel = "Health Connect • Derived"
+            referenceLineLabel = "65 bpm",
+            chartWindowStart = startTime,
+            chartWindowEnd = now,
+            dataSourceLabel = sourceLabel
         )
     }
 
@@ -1070,13 +1147,11 @@ class VitalsRepositoryImpl @Inject constructor(
         try {
             val c = client
             if (c != null) {
-                var records = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = OxygenSaturationRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
-                    )
-                ).records
+                var records = c.readAllRecords(
+                    recordType = OxygenSaturationRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, now),
+                    ascendingOrder = true
+                )
 
                 var isHistorical = false
                 if (records.isEmpty()) {
@@ -1088,10 +1163,10 @@ class VitalsRepositoryImpl @Inject constructor(
                             pageSize = 20
                         )
                     ).records.reversed()
-                    isHistorical = true
+                    isHistorical = records.isNotEmpty()
                 }
 
-                records.forEach { r ->
+                records.sortedBy { it.time }.forEach { r ->
                     val pct = r.percentage.value.toFloat()
                     points.add(
                         ChartPoint(
@@ -1131,6 +1206,10 @@ class VitalsRepositoryImpl @Inject constructor(
                         summaryStats = emptyList(),
                         points = emptyList(),
                         historyRecords = emptyList(),
+                        referenceLineValue = 95f,
+                        referenceLineLabel = "95%",
+                        chartWindowStart = startTime,
+                        chartWindowEnd = now,
                         dataSourceLabel = "Health Connect"
                     )
                 }
@@ -1145,7 +1224,24 @@ class VitalsRepositoryImpl @Inject constructor(
                     StatItem("Maximum", "$maxPct%", "")
                 )
 
-                val insight = "Blood oxygen saturation averaged $avgPct% with all readings maintaining optimal cellular oxygenation above clinical thresholds."
+                val insight = "Blood oxygen saturation averaged $avgPct% across ${points.size} readings (range $minPct%–$maxPct%)."
+                val windowStart = if (isHistorical) {
+                    val first = points.first().timestamp
+                    if (points.size == 1) first.minus(Duration.ofHours(12)) else first
+                } else {
+                    startTime
+                }
+                val windowEnd = if (isHistorical) {
+                    val last = points.last().timestamp
+                    if (points.size == 1) last.plus(Duration.ofHours(12)) else last
+                } else {
+                    now
+                }
+                val anchorNotice = if (isHistorical) {
+                    "No blood oxygen readings in the last ${range.label.lowercase(Locale.getDefault())}. Showing latest Health Connect readings."
+                } else {
+                    null
+                }
 
                 return VitalDetailUiState(
                     metricType = VitalMetricType.SPO2,
@@ -1159,7 +1255,11 @@ class VitalsRepositoryImpl @Inject constructor(
                     points = points,
                     historyRecords = historyItems.reversed(),
                     referenceLineValue = 95f,
+                    referenceLineLabel = "95%",
+                    chartWindowStart = windowStart,
+                    chartWindowEnd = windowEnd,
                     isHistoricalAnchor = isHistorical,
+                    anchorNotice = anchorNotice,
                     dataSourceLabel = "Health Connect"
                 )
             }
@@ -1175,6 +1275,10 @@ class VitalsRepositoryImpl @Inject constructor(
             summaryStats = emptyList(),
             points = emptyList(),
             historyRecords = emptyList(),
+            referenceLineValue = 95f,
+            referenceLineLabel = "95%",
+            chartWindowStart = startTime,
+            chartWindowEnd = now,
             dataSourceLabel = "Health Connect"
         )
     }
@@ -1192,15 +1296,15 @@ class VitalsRepositoryImpl @Inject constructor(
         try {
             val c = client
             if (c != null) {
-                val records = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = SleepSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
-                    )
-                ).records
+                val records = c.readAllRecords(
+                    recordType = SleepSessionRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, now),
+                    ascendingOrder = true
+                )
 
-                val distinctSessions = records.distinctBy { it.metadata.clientRecordId ?: it.metadata.id }
+                val distinctSessions = records
+                    .distinctBy { it.metadata.clientRecordId ?: it.metadata.id }
+                    .sortedBy { it.endTime }
 
                 for (session in distinctSessions) {
                     var deep = 0
@@ -1219,6 +1323,7 @@ class VitalsRepositoryImpl @Inject constructor(
                     }
 
                     val totalMin = (Duration.between(session.startTime, session.endTime).seconds / 60).toInt()
+                    val otherMin = (totalMin - (deep + light + rem + awake)).coerceAtLeast(0)
                     latestBreakdown = SleepStagesBreakdown(deep, light, rem, awake, totalMin)
 
                     sleepBars.add(
@@ -1229,7 +1334,8 @@ class VitalsRepositoryImpl @Inject constructor(
                             lightMinutes = light.toFloat(),
                             remMinutes = rem.toFloat(),
                             awakeMinutes = awake.toFloat(),
-                            totalMinutes = totalMin.toFloat()
+                            totalMinutes = totalMin.toFloat(),
+                            otherMinutes = otherMin.toFloat()
                         )
                     )
 
@@ -1262,6 +1368,10 @@ class VitalsRepositoryImpl @Inject constructor(
                 summaryStats = emptyList(),
                 sleepBars = emptyList(),
                 historyRecords = emptyList(),
+                referenceLineValue = 420f,
+                referenceLineLabel = "7h",
+                chartWindowStart = startTime,
+                chartWindowEnd = now,
                 dataSourceLabel = "Health Connect"
             )
         }
@@ -1291,6 +1401,9 @@ class VitalsRepositoryImpl @Inject constructor(
             sleepBreakdown = latestBreakdown,
             historyRecords = historyItems.reversed(),
             referenceLineValue = 420f,
+            referenceLineLabel = "7h",
+            chartWindowStart = startTime,
+            chartWindowEnd = now,
             dataSourceLabel = "Health Connect"
         )
     }
@@ -1298,8 +1411,13 @@ class VitalsRepositoryImpl @Inject constructor(
     private suspend fun getStepsDetailData(range: MetricTimeRange): VitalDetailUiState {
         val zoneId = ZoneId.systemDefault()
         val now = Instant.now()
-        val days = range.days.toLong()
-        val startTime = now.minus(Duration.ofDays(days))
+        val today = LocalDate.now(zoneId)
+        val isDay = range == MetricTimeRange.DAY
+        val startOfToday = today.atStartOfDay(zoneId).toInstant()
+        val endOfToday = today.plusDays(1).atStartOfDay(zoneId).toInstant()
+        val startDate = today.minusDays(range.days.toLong() - 1L)
+        val windowStart = if (isDay) startOfToday else startDate.atStartOfDay(zoneId).toInstant()
+        val windowEnd = endOfToday
 
         val rangeBars = mutableListOf<RangeBarItem>()
         val historyItems = mutableListOf<VitalHistoryItem>()
@@ -1308,42 +1426,83 @@ class VitalsRepositoryImpl @Inject constructor(
         try {
             val c = client
             if (c != null) {
-                val records = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = StepsRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
-                    )
-                ).records
-
-                val grouped = records.groupBy { it.startTime.atZone(zoneId).toLocalDate() }
-                grouped.forEach { (date, stepRecords) ->
-                    val daySum = stepRecords.sumOf { it.count }
-                    totalSteps += daySum
-                    val instant = date.atStartOfDay(zoneId).toInstant()
-                    rangeBars.add(
-                        RangeBarItem(
-                            label = dateFormatter.format(instant.atZone(zoneId)),
-                            date = instant,
-                            min = 0f,
-                            avg = daySum.toFloat(),
-                            max = daySum.toFloat(),
-                            color = if (daySum >= 8000) EmeraldPrimary else SolarAmberPrimary
+                if (isDay) {
+                    val buckets = c.aggregateGroupByDuration(
+                        AggregateGroupByDurationRequest(
+                            metrics = setOf(StepsRecord.COUNT_TOTAL),
+                            timeRangeFilter = TimeRangeFilter.between(startOfToday, now),
+                            timeRangeSlicer = Duration.ofHours(1)
                         )
                     )
-
-                    historyItems.add(
-                        VitalHistoryItem(
-                            id = "steps_${date}",
-                            timestamp = instant,
-                            formattedTime = dateFormatter.format(instant.atZone(zoneId)),
-                            primaryValue = String.format(Locale.US, "%,d", daySum),
-                            primaryUnit = "steps",
-                            secondaryDetail = if (daySum >= 8000) "Goal achieved" else "${8000 - daySum} steps remaining",
-                            badge = if (daySum >= 8000) StatusBadge("GOAL MET", EmeraldPrimary, EmeraldSoftTint) else null,
-                            deviceSource = "Health Connect • Deduplicated"
+                    buckets.sortedBy { it.startTime }.forEach { bucket ->
+                        val hourSteps = bucket.result[StepsRecord.COUNT_TOTAL] ?: 0L
+                        totalSteps += hourSteps
+                        val mid = bucket.startTime.plus(Duration.ofMinutes(30))
+                        if (hourSteps > 0L) {
+                            rangeBars.add(
+                                RangeBarItem(
+                                    label = timeFormatter.format(bucket.startTime.atZone(zoneId)),
+                                    date = mid,
+                                    min = 0f,
+                                    avg = hourSteps.toFloat(),
+                                    max = hourSteps.toFloat(),
+                                    color = SolarAmberPrimary
+                                )
+                            )
+                            historyItems.add(
+                                VitalHistoryItem(
+                                    id = "steps_h_${bucket.startTime.toEpochMilli()}",
+                                    timestamp = bucket.startTime,
+                                    formattedTime = fullDateTimeFormatter.format(bucket.startTime.atZone(zoneId)),
+                                    primaryValue = String.format(Locale.US, "%,d", hourSteps),
+                                    primaryUnit = "steps",
+                                    secondaryDetail = "Hourly total",
+                                    deviceSource = "Health Connect • Deduplicated"
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val buckets = c.aggregateGroupByPeriod(
+                        AggregateGroupByPeriodRequest(
+                            metrics = setOf(StepsRecord.COUNT_TOTAL),
+                            timeRangeFilter = TimeRangeFilter.between(
+                                startDate.atStartOfDay(),
+                                today.plusDays(1).atStartOfDay()
+                            ),
+                            timeRangeSlicer = Period.ofDays(1)
                         )
                     )
+                    buckets.sortedBy { it.startTime }.forEach { bucket ->
+                        val daySteps = bucket.result[StepsRecord.COUNT_TOTAL] ?: 0L
+                        totalSteps += daySteps
+                        val date = bucket.startTime.toLocalDate()
+                        val midday = date.atTime(12, 0).atZone(zoneId).toInstant()
+                        if (daySteps > 0L) {
+                            rangeBars.add(
+                                RangeBarItem(
+                                    label = dateFormatter.format(midday.atZone(zoneId)),
+                                    date = midday,
+                                    min = 0f,
+                                    avg = daySteps.toFloat(),
+                                    max = daySteps.toFloat(),
+                                    color = if (daySteps >= 8000) EmeraldPrimary else SolarAmberPrimary
+                                )
+                            )
+                            historyItems.add(
+                                VitalHistoryItem(
+                                    id = "steps_$date",
+                                    timestamp = midday,
+                                    formattedTime = dateFormatter.format(midday.atZone(zoneId)),
+                                    primaryValue = String.format(Locale.US, "%,d", daySteps),
+                                    primaryUnit = "steps",
+                                    secondaryDetail = if (daySteps >= 8000) "Goal achieved" else "${8000 - daySteps} steps remaining",
+                                    badge = if (daySteps >= 8000) StatusBadge("GOAL MET", EmeraldPrimary, EmeraldSoftTint) else null,
+                                    deviceSource = "Health Connect • Deduplicated"
+                                )
+                            )
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {}
@@ -1354,40 +1513,61 @@ class VitalsRepositoryImpl @Inject constructor(
                 selectedRange = range,
                 headlineValue = "0",
                 headlineUnit = "steps",
-                headlineDateLabel = "${range.label} Pedometer",
+                headlineDateLabel = if (isDay) "Today's Steps" else "${range.label} Pedometer",
                 subtitle = "Deduplicated pedometer telemetry",
                 calloutInsight = "No steps recorded for this range. Ensure Health Connect permissions are granted and sync is active.",
                 summaryStats = emptyList(),
                 rangeBars = emptyList(),
                 historyRecords = emptyList(),
-                referenceLineValue = 8000f,
+                referenceLineValue = if (isDay) null else 8000f,
+                referenceLineLabel = if (isDay) null else "8k",
+                chartWindowStart = windowStart,
+                chartWindowEnd = windowEnd,
                 dataSourceLabel = "Health Connect"
             )
         }
 
-        val avgDaily = totalSteps / rangeBars.size.coerceAtLeast(1)
+        val trackedDays = if (isDay) 1 else rangeBars.size.coerceAtLeast(1)
+        val avgDaily = totalSteps / trackedDays
         val goalMetDays = rangeBars.count { it.avg >= 8000 }
 
-        val stats = listOf(
-            StatItem("Daily Avg", String.format(Locale.US, "%,d", avgDaily), "steps"),
-            StatItem("Goal Days", "$goalMetDays / ${rangeBars.size.coerceAtLeast(1)}", ""),
-            StatItem("Total", String.format(Locale.US, "%,d", totalSteps), "steps")
-        )
+        val stats = if (isDay) {
+            listOf(
+                StatItem("Today", String.format(Locale.US, "%,d", totalSteps), "steps"),
+                StatItem("Goal", "8,000", "steps"),
+                StatItem("Remaining", String.format(Locale.US, "%,d", (8000L - totalSteps).coerceAtLeast(0L)), "steps")
+            )
+        } else {
+            listOf(
+                StatItem("Daily Avg", String.format(Locale.US, "%,d", avgDaily), "steps"),
+                StatItem("Goal Days", "$goalMetDays / $trackedDays", ""),
+                StatItem("Total", String.format(Locale.US, "%,d", totalSteps), "steps")
+            )
+        }
 
-        val insight = "Total steps logged: ${String.format(Locale.US, "%,d", totalSteps)}. Daily goal was achieved on $goalMetDays of ${rangeBars.size.coerceAtLeast(1)} tracked days."
+        val insight = if (isDay) {
+            val remaining = (8000L - totalSteps).coerceAtLeast(0L)
+            if (remaining == 0L) "Daily step goal of 8,000 achieved today."
+            else "${String.format(Locale.US, "%,d", totalSteps)} steps logged today with ${String.format(Locale.US, "%,d", remaining)} remaining."
+        } else {
+            "Total steps logged: ${String.format(Locale.US, "%,d", totalSteps)}. Daily goal was achieved on $goalMetDays of $trackedDays tracked days."
+        }
 
         return VitalDetailUiState(
             metricType = VitalMetricType.STEPS,
             selectedRange = range,
             headlineValue = String.format(Locale.US, "%,d", avgDaily),
-            headlineUnit = "steps/day",
-            headlineDateLabel = "${range.label} Daily Average",
+            headlineUnit = if (isDay) "steps" else "steps/day",
+            headlineDateLabel = if (isDay) "Today's Total" else "${range.label} Daily Average",
             subtitle = "Deduplicated pedometer telemetry",
             calloutInsight = insight,
             summaryStats = stats,
             rangeBars = rangeBars,
             historyRecords = historyItems.reversed(),
-            referenceLineValue = 8000f,
+            referenceLineValue = if (isDay) null else 8000f,
+            referenceLineLabel = if (isDay) null else "8k",
+            chartWindowStart = windowStart,
+            chartWindowEnd = windowEnd,
             dataSourceLabel = "Health Connect"
         )
     }
@@ -1395,8 +1575,13 @@ class VitalsRepositoryImpl @Inject constructor(
     private suspend fun getCaloriesDistanceDetailData(range: MetricTimeRange): VitalDetailUiState {
         val zoneId = ZoneId.systemDefault()
         val now = Instant.now()
-        val days = range.days.toLong()
-        val startTime = now.minus(Duration.ofDays(days))
+        val today = LocalDate.now(zoneId)
+        val isDay = range == MetricTimeRange.DAY
+        val startOfToday = today.atStartOfDay(zoneId).toInstant()
+        val endOfToday = today.plusDays(1).atStartOfDay(zoneId).toInstant()
+        val startDate = today.minusDays(range.days.toLong() - 1L)
+        val windowStart = if (isDay) startOfToday else startDate.atStartOfDay(zoneId).toInstant()
+        val windowEnd = endOfToday
 
         val rangeBars = mutableListOf<RangeBarItem>()
         val historyItems = mutableListOf<VitalHistoryItem>()
@@ -1406,55 +1591,92 @@ class VitalsRepositoryImpl @Inject constructor(
         try {
             val c = client
             if (c != null) {
-                val calRecords = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = ActiveCaloriesBurnedRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
-                    )
-                ).records
-
-                val distRecords = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = DistanceRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, now),
-                        ascendingOrder = true
-                    )
-                ).records
-
-                val calByDay = calRecords.groupBy { it.startTime.atZone(zoneId).toLocalDate() }
-                val distByDay = distRecords.groupBy { it.startTime.atZone(zoneId).toLocalDate() }
-                val allDays = (calByDay.keys + distByDay.keys).sorted()
-
-                allDays.forEach { date ->
-                    val dayKcal = calByDay[date]?.sumOf { it.energy.inKilocalories } ?: 0.0
-                    val dayDist = distByDay[date]?.sumOf { it.distance.inMeters } ?: 0.0
-                    totalKcal += dayKcal
-                    totalDistMeters += dayDist
-
-                    val instant = date.atStartOfDay(zoneId).toInstant()
-                    rangeBars.add(
-                        RangeBarItem(
-                            label = dateFormatter.format(instant.atZone(zoneId)),
-                            date = instant,
-                            min = 0f,
-                            avg = dayKcal.toFloat(),
-                            max = dayKcal.toFloat(),
-                            color = BioOrangePrimary
+                if (isDay) {
+                    val buckets = c.aggregateGroupByDuration(
+                        AggregateGroupByDurationRequest(
+                            metrics = setOf(
+                                ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                                DistanceRecord.DISTANCE_TOTAL
+                            ),
+                            timeRangeFilter = TimeRangeFilter.between(startOfToday, now),
+                            timeRangeSlicer = Duration.ofHours(1)
                         )
                     )
-
-                    historyItems.add(
-                        VitalHistoryItem(
-                            id = "cal_dist_$date",
-                            timestamp = instant,
-                            formattedTime = dateFormatter.format(instant.atZone(zoneId)),
-                            primaryValue = "${dayKcal.roundToInt()} kcal",
-                            primaryUnit = "",
-                            secondaryDetail = String.format(Locale.US, "Distance: %.2f km", dayDist / 1000.0),
-                            deviceSource = "Health Connect"
+                    buckets.sortedBy { it.startTime }.forEach { bucket ->
+                        val hourKcal = bucket.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0
+                        val hourDist = bucket.result[DistanceRecord.DISTANCE_TOTAL]?.inMeters ?: 0.0
+                        totalKcal += hourKcal
+                        totalDistMeters += hourDist
+                        if (hourKcal > 0.0 || hourDist > 0.0) {
+                            val mid = bucket.startTime.plus(Duration.ofMinutes(30))
+                            rangeBars.add(
+                                RangeBarItem(
+                                    label = timeFormatter.format(bucket.startTime.atZone(zoneId)),
+                                    date = mid,
+                                    min = 0f,
+                                    avg = hourKcal.toFloat(),
+                                    max = hourKcal.toFloat(),
+                                    color = BioOrangePrimary
+                                )
+                            )
+                            historyItems.add(
+                                VitalHistoryItem(
+                                    id = "cal_dist_h_${bucket.startTime.toEpochMilli()}",
+                                    timestamp = bucket.startTime,
+                                    formattedTime = fullDateTimeFormatter.format(bucket.startTime.atZone(zoneId)),
+                                    primaryValue = "${hourKcal.roundToInt()} kcal",
+                                    primaryUnit = "",
+                                    secondaryDetail = String.format(Locale.US, "Distance: %.2f km", hourDist / 1000.0),
+                                    deviceSource = "Health Connect"
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val buckets = c.aggregateGroupByPeriod(
+                        AggregateGroupByPeriodRequest(
+                            metrics = setOf(
+                                ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                                DistanceRecord.DISTANCE_TOTAL
+                            ),
+                            timeRangeFilter = TimeRangeFilter.between(
+                                startDate.atStartOfDay(),
+                                today.plusDays(1).atStartOfDay()
+                            ),
+                            timeRangeSlicer = Period.ofDays(1)
                         )
                     )
+                    buckets.sortedBy { it.startTime }.forEach { bucket ->
+                        val dayKcal = bucket.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0
+                        val dayDist = bucket.result[DistanceRecord.DISTANCE_TOTAL]?.inMeters ?: 0.0
+                        totalKcal += dayKcal
+                        totalDistMeters += dayDist
+                        if (dayKcal > 0.0 || dayDist > 0.0) {
+                            val date = bucket.startTime.toLocalDate()
+                            val midday = date.atTime(12, 0).atZone(zoneId).toInstant()
+                            rangeBars.add(
+                                RangeBarItem(
+                                    label = dateFormatter.format(midday.atZone(zoneId)),
+                                    date = midday,
+                                    min = 0f,
+                                    avg = dayKcal.toFloat(),
+                                    max = dayKcal.toFloat(),
+                                    color = BioOrangePrimary
+                                )
+                            )
+                            historyItems.add(
+                                VitalHistoryItem(
+                                    id = "cal_dist_$date",
+                                    timestamp = midday,
+                                    formattedTime = dateFormatter.format(midday.atZone(zoneId)),
+                                    primaryValue = "${dayKcal.roundToInt()} kcal",
+                                    primaryUnit = "",
+                                    secondaryDetail = String.format(Locale.US, "Distance: %.2f km", dayDist / 1000.0),
+                                    deviceSource = "Health Connect"
+                                )
+                            )
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {}
@@ -1464,26 +1686,38 @@ class VitalsRepositoryImpl @Inject constructor(
                 metricType = VitalMetricType.CALORIES_DISTANCE,
                 selectedRange = range,
                 headlineValue = "0",
-                headlineUnit = "kcal/day",
-                headlineDateLabel = "${range.label} Daily Burn",
+                headlineUnit = if (isDay) "kcal" else "kcal/day",
+                headlineDateLabel = if (isDay) "Today's Active Burn" else "${range.label} Daily Burn",
                 subtitle = "Active calories burned & distance covered",
                 calloutInsight = "No active energy expenditure or distance recorded for this range.",
                 summaryStats = emptyList(),
                 rangeBars = emptyList(),
                 historyRecords = emptyList(),
-                referenceLineValue = 500f,
+                referenceLineValue = if (isDay) null else 500f,
+                referenceLineLabel = if (isDay) null else "500 kcal",
+                chartWindowStart = windowStart,
+                chartWindowEnd = windowEnd,
                 dataSourceLabel = "Health Connect"
             )
         }
 
-        val avgKcal = (totalKcal / rangeBars.size).roundToInt()
+        val trackedDays = if (isDay) 1 else rangeBars.size.coerceAtLeast(1)
+        val avgKcal = (totalKcal / trackedDays).roundToInt()
         val totalKm = totalDistMeters / 1000.0
 
-        val stats = listOf(
-            StatItem("Daily Avg", "$avgKcal", "kcal"),
-            StatItem("Total Burn", "${totalKcal.roundToInt()}", "kcal"),
-            StatItem("Total Dist", String.format(Locale.US, "%.1f", totalKm), "km")
-        )
+        val stats = if (isDay) {
+            listOf(
+                StatItem("Today", "${totalKcal.roundToInt()}", "kcal"),
+                StatItem("Goal", "500", "kcal"),
+                StatItem("Distance", String.format(Locale.US, "%.2f", totalKm), "km")
+            )
+        } else {
+            listOf(
+                StatItem("Daily Avg", "$avgKcal", "kcal"),
+                StatItem("Total Burn", "${totalKcal.roundToInt()}", "kcal"),
+                StatItem("Total Dist", String.format(Locale.US, "%.1f", totalKm), "km")
+            )
+        }
 
         val insight = "Active energy expenditure reached ${totalKcal.roundToInt()} kcal over ${String.format(Locale.US, "%.1f", totalKm)} km of physical distance."
 
@@ -1491,14 +1725,17 @@ class VitalsRepositoryImpl @Inject constructor(
             metricType = VitalMetricType.CALORIES_DISTANCE,
             selectedRange = range,
             headlineValue = "$avgKcal",
-            headlineUnit = "kcal/day",
-            headlineDateLabel = "${range.label} Daily Burn",
+            headlineUnit = if (isDay) "kcal" else "kcal/day",
+            headlineDateLabel = if (isDay) "Today's Active Burn" else "${range.label} Daily Burn",
             subtitle = "Active calories burned & distance covered",
             calloutInsight = insight,
             summaryStats = stats,
             rangeBars = rangeBars,
             historyRecords = historyItems.reversed(),
-            referenceLineValue = 500f,
+            referenceLineValue = if (isDay) null else 500f,
+            referenceLineLabel = if (isDay) null else "500 kcal",
+            chartWindowStart = windowStart,
+            chartWindowEnd = windowEnd,
             dataSourceLabel = "Health Connect"
         )
     }
@@ -1534,13 +1771,11 @@ class VitalsRepositoryImpl @Inject constructor(
         try {
             val c = client
             if (c != null) {
-                val weightRecords = c.readRecords(
-                    ReadRecordsRequest(
-                        recordType = WeightRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
-                        ascendingOrder = true
-                    )
-                ).records
+                val weightRecords = c.readAllRecords(
+                    recordType = WeightRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
+                    ascendingOrder = true
+                ).sortedBy { it.time }
 
                 weightRecords.forEach { w ->
                     val weightKg = w.weight.inKilograms
@@ -1583,6 +1818,8 @@ class VitalsRepositoryImpl @Inject constructor(
                 summaryStats = emptyList(),
                 points = emptyList(),
                 historyRecords = emptyList(),
+                chartWindowStart = startTime,
+                chartWindowEnd = now,
                 dataSourceLabel = "Health Connect"
             )
         }
@@ -1613,6 +1850,8 @@ class VitalsRepositoryImpl @Inject constructor(
             summaryStats = stats,
             points = points,
             historyRecords = historyItems.reversed(),
+            chartWindowStart = startTime,
+            chartWindowEnd = now,
             dataSourceLabel = "Health Connect"
         )
     }
